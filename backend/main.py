@@ -169,3 +169,67 @@ def update_dataset_config(dataset_id: str, payload: DatasetConfigUpdate):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.delete("/api/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str):
+    try:
+        existing = (
+            supabase.table("datasets")
+            .select("*")
+            .eq("id", dataset_id)
+            .execute()
+        )
+        if not existing.data:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+
+        record = existing.data[0]
+
+        # Best-effort cleanup of associated CSV files from Supabase Storage
+        raw_path = (
+            record.get("raw_storage_path")
+            or record.get("storage_path")
+            or record.get("file_path")
+            or record.get("raw_csv_path")
+        )
+        if raw_path:
+            try:
+                supabase.storage.from_("raw_csvs").remove(
+                    [raw_path.removeprefix("raw_csvs/")]
+                )
+            except Exception:
+                pass
+
+        cleaned_path = record.get("cleaned_storage_path")
+        if cleaned_path:
+            try:
+                supabase.storage.from_("cleaned_csvs").remove(
+                    [cleaned_path.removeprefix("cleaned_csvs/")]
+                )
+            except Exception:
+                pass
+
+        # Remove child experiment logs (if any) before deleting the dataset record
+        try:
+            supabase.table("experiment_logs").delete().eq(
+                "dataset_id", dataset_id
+            ).execute()
+        except Exception:
+            pass
+
+        deleted = (
+            supabase.table("datasets")
+            .delete()
+            .eq("id", dataset_id)
+            .execute()
+        )
+        if not deleted.data:
+            raise HTTPException(
+                status_code=403,
+                detail="Supabase did not delete the row. Check RLS DELETE policy on 'datasets'.",
+            )
+
+        return {"status": "deleted", "dataset_id": dataset_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Delete failed: {e}")
