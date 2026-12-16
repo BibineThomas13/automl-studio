@@ -185,26 +185,25 @@ def delete_dataset(dataset_id: str):
         record = existing.data[0]
 
         # Best-effort cleanup of associated CSV files from Supabase Storage
-        raw_path = (
-            record.get("raw_storage_path")
-            or record.get("storage_path")
-            or record.get("file_path")
-            or record.get("raw_csv_path")
+        raw_path = _extract_storage_path(
+            record.get("raw_storage_path") or record.get("raw_storage_url"),
+            "raw_csvs",
         )
         if raw_path:
             try:
-                supabase.storage.from_("raw_csvs").remove(
-                    [raw_path.removeprefix("raw_csvs/")]
-                )
+                supabase.storage.from_("raw_csvs").remove([raw_path])
             except Exception:
                 pass
 
-        cleaned_path = record.get("cleaned_storage_path")
+        cleaned_path = _extract_storage_path(
+            record.get("cleaned_storage_path")
+            or record.get("cleaned_storage_url")
+            or (record.get("profile_json") or {}).get("cleaned_storage_path"),
+            "cleaned_csvs",
+        )
         if cleaned_path:
             try:
-                supabase.storage.from_("cleaned_csvs").remove(
-                    [cleaned_path.removeprefix("cleaned_csvs/")]
-                )
+                supabase.storage.from_("cleaned_csvs").remove([cleaned_path])
             except Exception:
                 pass
 
