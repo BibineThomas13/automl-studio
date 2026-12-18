@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import CleanResolveStep from "./components/CleanResolveStep";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 const PIPELINE_STEPS = [
-  { id: 1, name: "Profile & Configure", status: "current" },
-  { id: 2, name: "Clean & Resolve", status: "upcoming" },
-  { id: 3, name: "Train & Benchmark", status: "upcoming" },
-  { id: 4, name: "Leaderboard & Export", status: "upcoming" },
+  { id: 1, name: "Profile & Configure" },
+  { id: 2, name: "Clean & Resolve" },
+  { id: 3, name: "Train & Benchmark" },
+  { id: 4, name: "Leaderboard & Export" },
 ];
 
 const SAMPLE_CSV_CONTENT = `customer_id,constant_flag,country,age,monthly_spend,churn
@@ -70,6 +71,7 @@ function sameStringSet(a, b) {
 }
 
 export default function App() {
+  const [activeStep, setActiveStep] = useState(1);
   const [file, setFile] = useState(null);
   const [dragActive, setDragActive] = useState(false);
   const [profile, setProfile] = useState(null);
@@ -93,7 +95,6 @@ export default function App() {
   });
   const [savingConfig, setSavingConfig] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
-  const [step2Notice, setStep2Notice] = useState("");
 
   // Column Health filter & search state
   const [columnFilter, setColumnFilter] = useState("all");
@@ -138,7 +139,6 @@ export default function App() {
     setLoading(true);
     setError("");
     setSaveMessage("");
-    setStep2Notice("");
     setConfirmDeleteId(null);
 
     const formData = new FormData();
@@ -158,7 +158,15 @@ export default function App() {
         .filter((c) => c.is_toxic)
         .map((c) => c.name);
 
-      setProfile({ ...data, target_column: null });
+      setProfile({
+        ...data,
+        target_column: null,
+        excluded_columns: [],
+        cleaned_storage_path: null,
+        cleaned_storage_url: null,
+        profile_json: data,
+      });
+      setActiveStep(1);
       setTargetColumn("");
       setExcludedColumns(defaultExcluded);
       setSavedConfig({
@@ -198,6 +206,7 @@ export default function App() {
     setConfirmDeleteId(null);
     const pj = item.profile_json;
     if (!pj || !Array.isArray(pj.columns)) {
+      setActiveStep(1);
       setError(
         `"${item.filename}" was uploaded before profile snapshots were enabled. Delete this legacy entry or upload a fresh CSV.`
       );
@@ -207,7 +216,6 @@ export default function App() {
     setError("");
     setCopiedId(false);
     setSaveMessage("");
-    setStep2Notice("");
     setColumnFilter("all");
     setColumnSearch("");
 
@@ -219,6 +227,12 @@ export default function App() {
           .filter((c) => c.is_toxic && c.name !== savedTarget)
           .map((c) => c.name);
 
+    const cleanedPath =
+      item.cleaned_storage_path || pj.cleaned_storage_path || null;
+    const cleanedUrl =
+      item.cleaned_storage_url || pj.cleaned_storage_url || null;
+    const hasCleaning = Boolean(cleanedUrl || pj.cleaning_summary);
+
     setProfile({
       dataset_id: item.id,
       filename: item.filename,
@@ -228,6 +242,10 @@ export default function App() {
       toxic_columns: pj.toxic_columns || item.toxic_columns || [],
       preview: pj.preview || [],
       target_column: savedTarget || null,
+      excluded_columns: hasSavedExclusions ? initialExcluded : [],
+      cleaned_storage_path: cleanedPath,
+      cleaned_storage_url: cleanedUrl,
+      profile_json: pj,
     });
     setTargetColumn(savedTarget);
     setExcludedColumns(initialExcluded);
@@ -236,6 +254,12 @@ export default function App() {
       excludedColumns: hasSavedExclusions ? initialExcluded : [],
       isPersisted: Boolean(savedTarget || hasSavedExclusions),
     });
+
+    if (!savedTarget && !hasCleaning) {
+      setActiveStep(1);
+    } else if (activeStep === 3 && !hasCleaning) {
+      setActiveStep(2);
+    }
   };
 
   const handleDeleteDataset = async (dsId) => {
@@ -253,6 +277,7 @@ export default function App() {
       setDatasets((prev) => prev.filter((item) => item.id !== dsId));
       if (profile?.dataset_id === dsId) {
         setProfile(null);
+        setActiveStep(1);
         setTargetColumn("");
         setExcludedColumns([]);
         setSavedConfig({
@@ -261,7 +286,6 @@ export default function App() {
           isPersisted: false,
         });
         setSaveMessage("");
-        setStep2Notice("");
       }
     } catch (err) {
       setError(err.message || "Could not delete dataset.");
@@ -274,7 +298,6 @@ export default function App() {
   const handleToggleInclude = (colName) => {
     if (colName === targetColumn) return;
     setSaveMessage("");
-    setStep2Notice("");
     setExcludedColumns((prev) =>
       prev.includes(colName)
         ? prev.filter((name) => name !== colName)
@@ -284,7 +307,6 @@ export default function App() {
 
   const handleTargetChange = (newTarget) => {
     setSaveMessage("");
-    setStep2Notice("");
     setTargetColumn(newTarget);
     if (newTarget && excludedColumns.includes(newTarget)) {
       setExcludedColumns((prev) => prev.filter((name) => name !== newTarget));
@@ -294,7 +316,6 @@ export default function App() {
   const handleResetExclusions = () => {
     if (!profile?.columns) return;
     setSaveMessage("");
-    setStep2Notice("");
     const toxicDefaults = profile.columns
       .filter((c) => c.is_toxic && c.name !== targetColumn)
       .map((c) => c.name);
@@ -389,6 +410,12 @@ export default function App() {
       !hasUnsavedChanges
   );
 
+  const isCleaned = Boolean(
+    profile?.cleaned_storage_url || profile?.profile_json?.cleaning_summary
+  );
+  const canAccessStep2 = Boolean(profile && (isReadyForStep2 || isCleaned));
+  const canAccessStep3 = Boolean(profile && isCleaned);
+
   const step2StatusText = !targetColumn
     ? "Select a target column and save configuration to unlock Step 2."
     : targetHasZeroVariance
@@ -404,7 +431,6 @@ export default function App() {
     setSavingConfig(true);
     setError("");
     setSaveMessage("");
-    setStep2Notice("");
 
     try {
       const res = await fetch(
@@ -424,7 +450,17 @@ export default function App() {
       }
 
       setProfile((prev) =>
-        prev ? { ...prev, target_column: targetColumn || null } : prev
+        prev
+          ? {
+              ...prev,
+              target_column: targetColumn || null,
+              excluded_columns: [...excludedColumns],
+              profile_json: {
+                ...(prev.profile_json || {}),
+                excluded_columns: [...excludedColumns],
+              },
+            }
+          : prev
       );
       setSavedConfig({
         targetColumn,
@@ -438,6 +474,25 @@ export default function App() {
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const handleCleanComplete = (result) => {
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            cleaned_storage_path: result.cleaned_storage_path,
+            cleaned_storage_url: result.cleaned_storage_url,
+            profile_json: {
+              ...(prev.profile_json || {}),
+              cleaned_storage_path: result.cleaned_storage_path,
+              cleaned_storage_url: result.cleaned_storage_url,
+              cleaning_summary: result.audit_log,
+            },
+          }
+        : prev
+    );
+    fetchDatasets();
   };
 
   // Column Health filter counts & filtered list
@@ -502,23 +557,45 @@ export default function App() {
             aria-label="Pipeline Progress"
             className="flex flex-wrap items-center gap-2"
           >
-            {PIPELINE_STEPS.map((step, idx) => (
-              <div key={step.id} className="flex items-center gap-2">
-                <div
-                  className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-                    step.status === "current"
-                      ? "bg-blue-600 text-white shadow-xs"
-                      : "bg-slate-100 text-slate-500"
-                  }`}
-                >
-                  <span className="font-bold">{step.id}.</span>
-                  <span>{step.name}</span>
+            {PIPELINE_STEPS.map((step, idx) => {
+              const isCurrent = activeStep === step.id;
+              const isCompleted =
+                (step.id === 1 && isReadyForStep2 && !isCurrent) ||
+                (step.id === 2 && isCleaned && !isCurrent);
+              const isEnabled =
+                step.id === 1 ||
+                (step.id === 2 && canAccessStep2) ||
+                (step.id === 3 && canAccessStep3);
+
+              return (
+                <div key={step.id} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!isEnabled}
+                    onClick={() => isEnabled && setActiveStep(step.id)}
+                    className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition focus:outline-none ${
+                      isCurrent
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : isCompleted
+                        ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                        : isEnabled
+                        ? "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        : "cursor-not-allowed bg-slate-100 text-slate-400"
+                    }`}
+                  >
+                    <span className="font-bold">
+                      {isCompleted ? "✓" : `${step.id}.`}
+                    </span>
+                    <span>{step.name}</span>
+                  </button>
+                  {idx < PIPELINE_STEPS.length - 1 && (
+                    <span className="hidden text-slate-300 md:inline">
+                      &rarr;
+                    </span>
+                  )}
                 </div>
-                {idx < PIPELINE_STEPS.length - 1 && (
-                  <span className="hidden text-slate-300 md:inline">&rarr;</span>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </nav>
         </div>
       </header>
@@ -552,6 +629,9 @@ export default function App() {
                 {datasets.map((ds) => {
                   const isSelected = profile?.dataset_id === ds.id;
                   const hasSnapshot = Boolean(ds.profile_json?.columns);
+                  const dsCleaned = Boolean(
+                    ds.cleaned_storage_url || ds.profile_json?.cleaning_summary
+                  );
                   const timestamp = formatTimestamp(ds.created_at);
                   const isConfirming = confirmDeleteId === ds.id;
                   const isDeleting = deletingId === ds.id;
@@ -570,20 +650,27 @@ export default function App() {
                         <div className="truncate text-xs font-semibold text-slate-800">
                           {ds.filename}
                         </div>
-                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500">
                           <span className="truncate tabular-nums">
                             {ds.row_count} &times; {ds.col_count}
                             {timestamp ? ` · ${timestamp}` : ""}
                           </span>
-                          {ds.target_column ? (
-                            <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">
-                              Target: {ds.target_column}
-                            </span>
-                          ) : !hasSnapshot ? (
-                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-slate-500">
-                              Legacy
-                            </span>
-                          ) : null}
+                          <div className="flex shrink-0 items-center gap-1">
+                            {dsCleaned && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-700">
+                                Cleaned
+                              </span>
+                            )}
+                            {ds.target_column ? (
+                              <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">
+                                Target: {ds.target_column}
+                              </span>
+                            ) : !hasSnapshot ? (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-500">
+                                Legacy
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
                       </button>
 
@@ -649,747 +736,811 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Right Workspace: Upload + Profile Display */}
+        {/* Right Workspace: Step Views */}
         <section className="space-y-6 lg:col-span-9">
-          {/* Interactive CSV Dropzone Card */}
-          <form
-            onSubmit={handleUpload}
-            onClick={() => fileInputRef.current?.click()}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragActive(false);
-              if (e.dataTransfer.files?.[0]) {
-                handleFileChange(e.dataTransfer.files[0]);
-              }
-            }}
-            className={`cursor-pointer rounded-xl border-2 border-dashed p-6 transition ${
-              dragActive
-                ? "border-blue-500 bg-blue-50/50"
-                : "border-slate-300 bg-white hover:border-slate-400"
-            }`}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv"
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
-              className="hidden"
-            />
-
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-              <div className="flex items-start gap-3.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                  <svg
-                    className="h-5 w-5"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12L8 8m4-4l4 4"
-                    />
-                  </svg>
-                </div>
-
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    Upload &amp; Profile Dataset
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Drag and drop a CSV file here,{" "}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        fileInputRef.current?.click();
-                      }}
-                      className="font-semibold text-blue-600 underline-offset-2 hover:underline focus:outline-none"
-                    >
-                      browse from disk
-                    </button>
-                    , or{" "}
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={handleTrySample}
-                      className="font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition hover:text-blue-600 hover:decoration-blue-400 focus:outline-none disabled:opacity-50"
-                    >
-                      try a sample CSV
-                    </button>
-                    .
-                  </p>
-
-                  {file && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="mt-3 inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs"
-                    >
-                      <span className="font-medium text-slate-800">
-                        {file.name}
-                      </span>
-                      <span className="tabular-nums text-slate-400">
-                        ({formatBytes(file.size)})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleClearFile}
-                        aria-label="Remove selected file"
-                        className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 focus:outline-none"
-                      >
-                        &times;
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                onClick={(e) => e.stopPropagation()}
-                disabled={!file || loading}
-                className="shrink-0 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-700 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-300"
-              >
-                {loading ? "Profiling CSV..." : "Upload & Profile CSV"}
-              </button>
-            </div>
-          </form>
-
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {error}
             </div>
           )}
 
-          {/* Profile Results & Configuration Card */}
-          {profile && (
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h3 className="text-lg font-bold text-slate-900">
-                    {profile.filename}
-                  </h3>
-                  {profile.dataset_id && (
-                    <button
-                      type="button"
-                      onClick={handleCopyId}
-                      title="Click to copy full Dataset ID"
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 focus:outline-none"
-                    >
-                      <span>
-                        {copiedId
-                          ? "Copied ID"
-                          : `ID: ${profile.dataset_id.slice(0, 8)}…`}
-                      </span>
-                    </button>
-                  )}
-                </div>
+          {/* STEP 1: Profile & Configure */}
+          {activeStep === 1 && (
+            <>
+              {/* Interactive CSV Dropzone Card */}
+              <form
+                onSubmit={handleUpload}
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  if (e.dataTransfer.files?.[0]) {
+                    handleFileChange(e.dataTransfer.files[0]);
+                  }
+                }}
+                className={`cursor-pointer rounded-xl border-2 border-dashed p-6 transition ${
+                  dragActive
+                    ? "border-blue-500 bg-blue-50/50"
+                    : "border-slate-300 bg-white hover:border-slate-400"
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv"
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
+                  className="hidden"
+                />
 
-                {targetColumn && (
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${
-                      targetHasZeroVariance
-                        ? "bg-rose-50 text-rose-700 ring-rose-600/20"
-                        : "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-                    }`}
-                  >
-                    Target: {targetColumn}
-                  </span>
-                )}
-              </div>
-
-              {/* 4-Card KPI Stat Bar */}
-              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                    Rows
-                  </div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
-                    {profile.row_count?.toLocaleString()}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                    Columns
-                  </div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
-                    {profile.col_count}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                    Completeness
-                  </div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums text-emerald-700">
-                    {completenessPct}%
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                    Toxic Columns
-                  </div>
-                  <div
-                    className={`mt-0.5 text-lg font-bold tabular-nums ${
-                      (profile.toxic_columns?.length || 0) > 0
-                        ? "text-rose-600"
-                        : "text-slate-900"
-                    }`}
-                  >
-                    {profile.toxic_columns?.length || 0}
-                  </div>
-                </div>
-              </div>
-
-              {/* Target Column & Pipeline Configuration Bar */}
-              <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50/80 p-4">
-                <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-                  <div className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-end">
-                    <div className="w-full sm:max-w-xs">
-                      <label
-                        htmlFor="target-column-select"
-                        className="block text-xs font-semibold text-slate-700"
+                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                  <div className="flex items-start gap-3.5">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                      <svg
+                        className="h-5 w-5"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
                       >
-                        Target Column (Prediction Variable)
-                      </label>
-                      <select
-                        id="target-column-select"
-                        value={targetColumn}
-                        onChange={(e) => handleTargetChange(e.target.value)}
-                        className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-2xs transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
-                      >
-                        <option value="">-- Select target column --</option>
-                        {profile.columns.map((c) => {
-                          const isExcluded = excludedColumns.includes(c.name);
-                          return (
-                            <option
-                              key={c.name}
-                              value={c.name}
-                              disabled={isExcluded}
-                            >
-                              {c.name} ({c.inferred_type || c.dtype})
-                              {isExcluded ? " — Excluded" : ""}
-                            </option>
-                          );
-                        })}
-                      </select>
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12L8 8m4-4l4 4"
+                        />
+                      </svg>
                     </div>
 
-                    {inferredTask ? (
-                      <div className="flex flex-col">
-                        <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                          Inferred ML Task
-                        </span>
-                        <span
-                          className={`mt-1 inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${
-                            inferredTask.tone === "rose"
-                              ? "bg-rose-50 text-rose-700 ring-rose-600/20"
-                              : inferredTask.tone === "indigo"
-                              ? "bg-indigo-50 text-indigo-700 ring-indigo-600/20"
-                              : "bg-sky-50 text-sky-700 ring-sky-600/20"
-                          }`}
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        Upload &amp; Profile Dataset
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Drag and drop a CSV file here,{" "}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            fileInputRef.current?.click();
+                          }}
+                          className="font-semibold text-blue-600 underline-offset-2 hover:underline focus:outline-none"
                         >
-                          {inferredTask.label}
-                          <span className="opacity-70">
-                            · {inferredTask.detail}
-                          </span>
-                        </span>
-                      </div>
-                    ) : (
-                      <p className="pb-2 text-xs text-slate-500">
-                        Choose a target column to infer classification or regression.
+                          browse from disk
+                        </button>
+                        , or{" "}
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={handleTrySample}
+                          className="font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition hover:text-blue-600 hover:decoration-blue-400 focus:outline-none disabled:opacity-50"
+                        >
+                          try a sample CSV
+                        </button>
+                        .
                       </p>
-                    )}
+
+                      {file && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-3 inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs"
+                        >
+                          <span className="font-medium text-slate-800">
+                            {file.name}
+                          </span>
+                          <span className="tabular-nums text-slate-400">
+                            ({formatBytes(file.size)})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleClearFile}
+                            aria-label="Remove selected file"
+                            className="ml-1 rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 focus:outline-none"
+                          >
+                            &times;
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-3">
-                    {hasUnsavedChanges && !isSaveBlocked && (
-                      <span className="text-xs font-medium text-amber-600">
-                        Unsaved changes
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveConfig}
-                      disabled={
-                        savingConfig || !hasUnsavedChanges || isSaveBlocked
-                      }
-                      className="shrink-0 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-300"
-                    >
-                      {savingConfig ? "Saving..." : "Save Configuration"}
-                    </button>
-                  </div>
-                </div>
-
-                {/* ML Readiness & Target Validity Guardrail Notices */}
-                {targetHasZeroVariance && (
-                  <div className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                    Target column{" "}
-                    <strong className="font-semibold">
-                      {selectedTargetObj.name}
-                    </strong>{" "}
-                    has only {selectedTargetObj.unique_count} unique{" "}
-                    {selectedTargetObj.unique_count === 1 ? "value" : "values"}{" "}
-                    (zero variance). Supervised ML requires at least 2 distinct
-                    target values—select a different target column before saving.
-                  </div>
-                )}
-
-                {hasZeroFeatures && (
-                  <div className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                    At least one non-target feature column must remain included
-                    to train models. Re-enable a column below before saving.
-                  </div>
-                )}
-
-                {targetLooksLikeId && (
-                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                    Target column{" "}
-                    <strong className="font-semibold">
-                      {selectedTargetObj.name}
-                    </strong>{" "}
-                    has {selectedTargetObj.unique_count} unique values across{" "}
-                    {nonNullTargetRows} non-null rows and looks like a unique
-                    identifier. Training on an ID column produces unusable
-                    models—consider selecting a true outcome column.
-                  </div>
-                )}
-
-                {targetHasNulls && !targetHasZeroVariance && (
-                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                    Target column{" "}
-                    <strong className="font-semibold">
-                      {selectedTargetObj.name}
-                    </strong>{" "}
-                    has {selectedTargetObj.null_count} missing{" "}
-                    {selectedTargetObj.null_count === 1 ? "value" : "values"} (
-                    {selectedTargetObj.null_pct ?? 0}%). Rows with null targets
-                    will be dropped automatically during Step 2 cleaning.
-                  </div>
-                )}
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 text-xs text-slate-500">
-                  <span className="tabular-nums">
-                    <strong className="font-semibold text-slate-700">
-                      {includedFeatureCount}
-                    </strong>{" "}
-                    features included &middot;{" "}
-                    <strong className="font-semibold text-slate-700">
-                      {excludedColumns.length}
-                    </strong>{" "}
-                    excluded
-                    {targetColumn ? (
-                      <>
-                        {" "}
-                        &middot;{" "}
-                        <strong className="font-semibold text-emerald-700">
-                          1
-                        </strong>{" "}
-                        target
-                      </>
-                    ) : null}
-                  </span>
-
-                  {saveMessage && (
-                    <span className="font-medium text-emerald-700">
-                      {saveMessage}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Column Health & Feature Selection Table */}
-              <div className="mt-6">
-                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-slate-800">
-                    Column Health &amp; Feature Selection
-                  </h4>
                   <button
-                    type="button"
-                    onClick={handleResetExclusions}
-                    className="text-xs font-medium text-slate-500 transition hover:text-blue-600 focus:outline-none"
+                    type="submit"
+                    onClick={(e) => e.stopPropagation()}
+                    disabled={!file || loading}
+                    className="shrink-0 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-700 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-300"
                   >
-                    Reset to Auto-Detected Defaults
+                    {loading ? "Profiling CSV..." : "Upload & Profile CSV"}
                   </button>
                 </div>
+              </form>
 
-                {/* Filter Pills & Quick Search Toolbar */}
-                <div className="mb-3 flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {FILTER_TABS.map((tab) => {
-                      const active = columnFilter === tab.id;
-                      return (
+              {/* Profile Results & Configuration Card */}
+              {profile && (
+                <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="text-lg font-bold text-slate-900">
+                        {profile.filename}
+                      </h3>
+                      {profile.dataset_id && (
                         <button
-                          key={tab.id}
                           type="button"
-                          onClick={() => setColumnFilter(tab.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition focus:outline-none ${
-                            active
-                              ? "bg-slate-900 text-white shadow-2xs"
-                              : "bg-slate-100 text-slate-600 hover:bg-slate-200/80"
-                          }`}
+                          onClick={handleCopyId}
+                          title="Click to copy full Dataset ID"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 focus:outline-none"
                         >
-                          <span>{tab.label}</span>
-                          <span
-                            className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
-                              active
-                                ? "bg-white/20 text-white"
-                                : "bg-white text-slate-500"
-                            }`}
-                          >
-                            {tab.count}
+                          <span>
+                            {copiedId
+                              ? "Copied ID"
+                              : `ID: ${profile.dataset_id.slice(0, 8)}…`}
                           </span>
                         </button>
-                      );
-                    })}
-                  </div>
+                      )}
+                    </div>
 
-                  <div className="relative w-full sm:w-56">
-                    <input
-                      type="text"
-                      value={columnSearch}
-                      onChange={(e) => setColumnSearch(e.target.value)}
-                      placeholder="Search columns..."
-                      className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-3 pr-7 text-xs text-slate-700 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
-                    />
-                    {columnSearch && (
-                      <button
-                        type="button"
-                        onClick={() => setColumnSearch("")}
-                        aria-label="Clear column search"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none"
+                    {targetColumn && (
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${
+                          targetHasZeroVariance
+                            ? "bg-rose-50 text-rose-700 ring-rose-600/20"
+                            : "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
+                        }`}
                       >
-                        &times;
-                      </button>
+                        Target: {targetColumn}
+                      </span>
                     )}
                   </div>
-                </div>
 
-                <div className="overflow-x-auto rounded-lg border border-slate-200">
-                  <table className="w-full border-collapse text-left text-sm">
-                    <thead className="bg-slate-100/80 text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      <tr>
-                        <th className="w-16 px-3.5 py-2.5 text-center">
-                          Include
-                        </th>
-                        <th className="px-3.5 py-2.5">Column</th>
-                        <th className="px-3.5 py-2.5">Inferred Type</th>
-                        <th className="px-3.5 py-2.5 text-center">Nulls</th>
-                        <th className="px-3.5 py-2.5 text-right">Unique</th>
-                        <th className="px-3.5 py-2.5">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {filteredColumns.length === 0 ? (
-                        <tr>
-                          <td
-                            colSpan={6}
-                            className="px-4 py-8 text-center text-xs text-slate-500"
+                  {/* 4-Card KPI Stat Bar */}
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                      <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                        Rows
+                      </div>
+                      <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
+                        {profile.row_count?.toLocaleString()}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                      <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                        Columns
+                      </div>
+                      <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
+                        {profile.col_count}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                      <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                        Completeness
+                      </div>
+                      <div className="mt-0.5 text-lg font-bold tabular-nums text-emerald-700">
+                        {completenessPct}%
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                      <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                        Toxic Columns
+                      </div>
+                      <div
+                        className={`mt-0.5 text-lg font-bold tabular-nums ${
+                          (profile.toxic_columns?.length || 0) > 0
+                            ? "text-rose-600"
+                            : "text-slate-900"
+                        }`}
+                      >
+                        {profile.toxic_columns?.length || 0}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Target Column & Pipeline Configuration Bar */}
+                  <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50/80 p-4">
+                    <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+                      <div className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-end">
+                        <div className="w-full sm:max-w-xs">
+                          <label
+                            htmlFor="target-column-select"
+                            className="block text-xs font-semibold text-slate-700"
                           >
-                            No columns match the current filter.{" "}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setColumnFilter("all");
-                                setColumnSearch("");
-                              }}
-                              className="font-semibold text-blue-600 hover:underline focus:outline-none"
-                            >
-                              Clear filters
-                            </button>
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredColumns.map((c) => {
-                          const nullPct = c.null_pct ?? 0;
-                          const isTarget = c.name === targetColumn;
-                          const isExcluded = excludedColumns.includes(c.name);
-                          const isOverriddenToxic = c.is_toxic && !isExcluded;
+                            Target Column (Prediction Variable)
+                          </label>
+                          <select
+                            id="target-column-select"
+                            value={targetColumn}
+                            onChange={(e) => handleTargetChange(e.target.value)}
+                            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-2xs transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+                          >
+                            <option value="">-- Select target column --</option>
+                            {profile.columns.map((c) => {
+                              const isExcluded = excludedColumns.includes(
+                                c.name
+                              );
+                              return (
+                                <option
+                                  key={c.name}
+                                  value={c.name}
+                                  disabled={isExcluded}
+                                >
+                                  {c.name} ({c.inferred_type || c.dtype})
+                                  {isExcluded ? " — Excluded" : ""}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
 
-                          return (
-                            <tr
-                              key={c.name}
-                              className={`transition ${
-                                isTarget
-                                  ? "bg-emerald-50/40 hover:bg-emerald-50/70"
-                                  : isExcluded
-                                  ? "bg-slate-50/80 opacity-65 hover:opacity-90"
-                                  : c.is_toxic
-                                  ? "bg-rose-50/40 hover:bg-rose-50/70"
-                                  : "bg-white hover:bg-slate-50/80"
+                        {inferredTask ? (
+                          <div className="flex flex-col">
+                            <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                              Inferred ML Task
+                            </span>
+                            <span
+                              className={`mt-1 inline-flex w-fit items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${
+                                inferredTask.tone === "rose"
+                                  ? "bg-rose-50 text-rose-700 ring-rose-600/20"
+                                  : inferredTask.tone === "indigo"
+                                  ? "bg-indigo-50 text-indigo-700 ring-indigo-600/20"
+                                  : "bg-sky-50 text-sky-700 ring-sky-600/20"
                               }`}
                             >
-                              <td className="px-3.5 py-2.5 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={!isExcluded}
-                                  disabled={isTarget}
-                                  onChange={() => handleToggleInclude(c.name)}
-                                  title={
-                                    isTarget
-                                      ? "Target column cannot be excluded"
-                                      : isExcluded
-                                      ? "Click to include this column"
-                                      : "Click to exclude this column"
-                                  }
-                                  className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-blue-600 disabled:cursor-not-allowed disabled:accent-emerald-600"
-                                />
-                              </td>
+                              {inferredTask.label}
+                              <span className="opacity-70">
+                                · {inferredTask.detail}
+                              </span>
+                            </span>
+                          </div>
+                        ) : (
+                          <p className="pb-2 text-xs text-slate-500">
+                            Choose a target column to infer classification or regression.
+                          </p>
+                        )}
+                      </div>
 
-                              <td className="px-3.5 py-2.5 font-semibold text-slate-900">
-                                <span
-                                  className={
-                                    isExcluded
-                                      ? "line-through text-slate-500"
-                                      : ""
-                                  }
-                                >
-                                  {c.name}
-                                </span>
-                              </td>
+                      <div className="flex items-center gap-3">
+                        {hasUnsavedChanges && !isSaveBlocked && (
+                          <span className="text-xs font-medium text-amber-600">
+                            Unsaved changes
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleSaveConfig}
+                          disabled={
+                            savingConfig || !hasUnsavedChanges || isSaveBlocked
+                          }
+                          className="shrink-0 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-300"
+                        >
+                          {savingConfig ? "Saving..." : "Save Configuration"}
+                        </button>
+                      </div>
+                    </div>
 
-                              <td className="px-3.5 py-2.5 capitalize text-slate-600">
-                                {c.inferred_type || c.dtype}
-                              </td>
+                    {/* ML Readiness & Target Validity Guardrail Notices */}
+                    {targetHasZeroVariance && (
+                      <div className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                        Target column{" "}
+                        <strong className="font-semibold">
+                          {selectedTargetObj.name}
+                        </strong>{" "}
+                        has only {selectedTargetObj.unique_count} unique{" "}
+                        {selectedTargetObj.unique_count === 1
+                          ? "value"
+                          : "values"}{" "}
+                        (zero variance). Supervised ML requires at least 2
+                        distinct target values—select a different target column
+                        before saving.
+                      </div>
+                    )}
 
-                              <td className="px-3.5 py-2.5 tabular-nums text-slate-600">
-                                <div className="flex items-center justify-center gap-2.5">
-                                  <span className="w-16 text-right">
-                                    {c.null_count} ({nullPct}%)
-                                  </span>
-                                  <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200/80">
-                                    <div
-                                      className={`h-full rounded-full ${
-                                        nullPct > 20
-                                          ? "bg-rose-500"
-                                          : nullPct > 0
-                                          ? "bg-amber-500"
-                                          : "bg-transparent"
-                                      }`}
-                                      style={{
-                                        width:
-                                          nullPct > 0
-                                            ? `${Math.min(
-                                                Math.max(nullPct, 12),
-                                                100
-                                              )}%`
-                                            : "0%",
-                                      }}
-                                    />
-                                  </div>
-                                </div>
-                              </td>
+                    {hasZeroFeatures && (
+                      <div className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                        At least one non-target feature column must remain
+                        included to train models. Re-enable a column below
+                        before saving.
+                      </div>
+                    )}
 
-                              <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-600">
-                                {c.unique_count}
-                              </td>
+                    {targetLooksLikeId && (
+                      <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                        Target column{" "}
+                        <strong className="font-semibold">
+                          {selectedTargetObj.name}
+                        </strong>{" "}
+                        has {selectedTargetObj.unique_count} unique values
+                        across {nonNullTargetRows} non-null rows and looks like
+                        a unique identifier. Training on an ID column produces
+                        unusable models—consider selecting a true outcome
+                        column.
+                      </div>
+                    )}
 
-                              <td className="px-3.5 py-2.5 text-xs font-semibold">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {isTarget && (
-                                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">
-                                      Target
-                                    </span>
-                                  )}
+                    {targetHasNulls && !targetHasZeroVariance && (
+                      <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                        Target column{" "}
+                        <strong className="font-semibold">
+                          {selectedTargetObj.name}
+                        </strong>{" "}
+                        has {selectedTargetObj.null_count} missing{" "}
+                        {selectedTargetObj.null_count === 1
+                          ? "value"
+                          : "values"}{" "}
+                        ({selectedTargetObj.null_pct ?? 0}%). Rows with null
+                        targets will be dropped automatically during Step 2
+                        cleaning.
+                      </div>
+                    )}
 
-                                  {c.is_toxic ? (
-                                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-rose-700">
-                                      Toxic
-                                      {c.toxic_reason
-                                        ? ` (${c.toxic_reason})`
-                                        : ""}
-                                    </span>
-                                  ) : !isTarget ? (
-                                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">
-                                      Healthy
-                                    </span>
-                                  ) : null}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 text-xs text-slate-500">
+                      <span className="tabular-nums">
+                        <strong className="font-semibold text-slate-700">
+                          {includedFeatureCount}
+                        </strong>{" "}
+                        features included &middot;{" "}
+                        <strong className="font-semibold text-slate-700">
+                          {excludedColumns.length}
+                        </strong>{" "}
+                        excluded
+                        {targetColumn ? (
+                          <>
+                            {" "}
+                            &middot;{" "}
+                            <strong className="font-semibold text-emerald-700">
+                              1
+                            </strong>{" "}
+                            target
+                          </>
+                        ) : null}
+                      </span>
 
-                                  {isExcluded && (
-                                    <span className="rounded-full bg-slate-200 px-2 py-0.5 text-slate-700">
-                                      Excluded
-                                    </span>
-                                  )}
-
-                                  {isOverriddenToxic && !isTarget && (
-                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-800">
-                                      Override Kept
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Live-Synced Dataset Preview (First 5 Rows) */}
-              {profile.preview && profile.preview.length > 0 && (
-                <div className="mt-6">
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-sm font-semibold text-slate-800">
-                      Dataset Preview (First 5 Rows)
-                    </h4>
-                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                      {targetColumn && (
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                          Target column
-                        </span>
-                      )}
-                      {excludedColumns.length > 0 && (
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="h-2 w-2 rounded-full bg-slate-300" />
-                          Dimmed = Excluded
+                      {saveMessage && (
+                        <span className="font-medium text-emerald-700">
+                          {saveMessage}
                         </span>
                       )}
                     </div>
                   </div>
-                  <div className="overflow-x-auto rounded-lg border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
-                      <thead className="bg-slate-100/80 font-semibold text-slate-600">
-                        <tr>
-                          {previewColumns.map((col) => {
-                            const isTarget = col === targetColumn;
-                            const isExcluded = excludedColumns.includes(col);
-                            return (
-                              <th
-                                key={col}
-                                className={`px-3.5 py-2.5 transition ${
-                                  isTarget
-                                    ? "bg-emerald-50 text-emerald-800"
-                                    : isExcluded
-                                    ? "text-slate-400 line-through opacity-50"
-                                    : ""
+
+                  {/* Column Health & Feature Selection Table */}
+                  <div className="mt-6">
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-sm font-semibold text-slate-800">
+                        Column Health &amp; Feature Selection
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={handleResetExclusions}
+                        className="text-xs font-medium text-slate-500 transition hover:text-blue-600 focus:outline-none"
+                      >
+                        Reset to Auto-Detected Defaults
+                      </button>
+                    </div>
+
+                    {/* Filter Pills & Quick Search Toolbar */}
+                    <div className="mb-3 flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {FILTER_TABS.map((tab) => {
+                          const active = columnFilter === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setColumnFilter(tab.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition focus:outline-none ${
+                                active
+                                  ? "bg-slate-900 text-white shadow-2xs"
+                                  : "bg-slate-100 text-slate-600 hover:bg-slate-200/80"
+                              }`}
+                            >
+                              <span>{tab.label}</span>
+                              <span
+                                className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                                  active
+                                    ? "bg-white/20 text-white"
+                                    : "bg-white text-slate-500"
                                 }`}
                               >
-                                <div className="inline-flex items-center gap-1.5">
-                                  <span>{col}</span>
-                                  {isTarget && (
-                                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
-                                      Target
-                                    </span>
-                                  )}
-                                </div>
-                              </th>
-                            );
-                          })}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {profile.preview.map((row, idx) => (
-                          <tr
-                            key={idx}
-                            className="transition hover:bg-slate-50/80"
+                                {tab.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="relative w-full sm:w-56">
+                        <input
+                          type="text"
+                          value={columnSearch}
+                          onChange={(e) => setColumnSearch(e.target.value)}
+                          placeholder="Search columns..."
+                          className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-3 pr-7 text-xs text-slate-700 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+                        />
+                        {columnSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setColumnSearch("")}
+                            aria-label="Clear column search"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none"
                           >
-                            {previewColumns.map((col) => {
-                              const val = row[col];
-                              const isTarget = col === targetColumn;
-                              const isExcluded = excludedColumns.includes(col);
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                      <table className="w-full border-collapse text-left text-sm">
+                        <thead className="bg-slate-100/80 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                          <tr>
+                            <th className="w-16 px-3.5 py-2.5 text-center">
+                              Include
+                            </th>
+                            <th className="px-3.5 py-2.5">Column</th>
+                            <th className="px-3.5 py-2.5">Inferred Type</th>
+                            <th className="px-3.5 py-2.5 text-center">Nulls</th>
+                            <th className="px-3.5 py-2.5 text-right">Unique</th>
+                            <th className="px-3.5 py-2.5">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {filteredColumns.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={6}
+                                className="px-4 py-8 text-center text-xs text-slate-500"
+                              >
+                                No columns match the current filter.{" "}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setColumnFilter("all");
+                                    setColumnSearch("");
+                                  }}
+                                  className="font-semibold text-blue-600 hover:underline focus:outline-none"
+                                >
+                                  Clear filters
+                                </button>
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredColumns.map((c) => {
+                              const nullPct = c.null_pct ?? 0;
+                              const isTarget = c.name === targetColumn;
+                              const isExcluded = excludedColumns.includes(
+                                c.name
+                              );
+                              const isOverriddenToxic =
+                                c.is_toxic && !isExcluded;
+
                               return (
-                                <td
-                                  key={col}
-                                  className={`px-3.5 py-2 tabular-nums transition ${
+                                <tr
+                                  key={c.name}
+                                  className={`transition ${
                                     isTarget
-                                      ? "bg-emerald-50/40 font-medium text-emerald-950"
+                                      ? "bg-emerald-50/40 hover:bg-emerald-50/70"
                                       : isExcluded
-                                      ? "text-slate-400 opacity-40"
-                                      : ""
+                                      ? "bg-slate-50/80 opacity-65 hover:opacity-90"
+                                      : c.is_toxic
+                                      ? "bg-rose-50/40 hover:bg-rose-50/70"
+                                      : "bg-white hover:bg-slate-50/80"
                                   }`}
                                 >
-                                  {val === "NULL" ||
-                                  val === null ||
-                                  val === undefined ? (
-                                    <span className="rounded bg-rose-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-rose-700">
-                                      NULL
+                                  <td className="px-3.5 py-2.5 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={!isExcluded}
+                                      disabled={isTarget}
+                                      onChange={() =>
+                                        handleToggleInclude(c.name)
+                                      }
+                                      title={
+                                        isTarget
+                                          ? "Target column cannot be excluded"
+                                          : isExcluded
+                                          ? "Click to include this column"
+                                          : "Click to exclude this column"
+                                      }
+                                      className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-blue-600 disabled:cursor-not-allowed disabled:accent-emerald-600"
+                                    />
+                                  </td>
+
+                                  <td className="px-3.5 py-2.5 font-semibold text-slate-900">
+                                    <span
+                                      className={
+                                        isExcluded
+                                          ? "line-through text-slate-500"
+                                          : ""
+                                      }
+                                    >
+                                      {c.name}
                                     </span>
-                                  ) : (
-                                    String(val)
-                                  )}
-                                </td>
+                                  </td>
+
+                                  <td className="px-3.5 py-2.5 capitalize text-slate-600">
+                                    {c.inferred_type || c.dtype}
+                                  </td>
+
+                                  <td className="px-3.5 py-2.5 tabular-nums text-slate-600">
+                                    <div className="flex items-center justify-center gap-2.5">
+                                      <span className="w-16 text-right">
+                                        {c.null_count} ({nullPct}%)
+                                      </span>
+                                      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200/80">
+                                        <div
+                                          className={`h-full rounded-full ${
+                                            nullPct > 20
+                                              ? "bg-rose-500"
+                                              : nullPct > 0
+                                              ? "bg-amber-500"
+                                              : "bg-transparent"
+                                          }`}
+                                          style={{
+                                            width:
+                                              nullPct > 0
+                                                ? `${Math.min(
+                                                    Math.max(nullPct, 12),
+                                                    100
+                                                  )}%`
+                                                : "0%",
+                                          }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </td>
+
+                                  <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-600">
+                                    {c.unique_count}
+                                  </td>
+
+                                  <td className="px-3.5 py-2.5 text-xs font-semibold">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {isTarget && (
+                                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">
+                                          Target
+                                        </span>
+                                      )}
+
+                                      {c.is_toxic ? (
+                                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-rose-700">
+                                          Toxic
+                                          {c.toxic_reason
+                                            ? ` (${c.toxic_reason})`
+                                            : ""}
+                                        </span>
+                                      ) : !isTarget ? (
+                                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">
+                                          Healthy
+                                        </span>
+                                      ) : null}
+
+                                      {isExcluded && (
+                                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-slate-700">
+                                          Excluded
+                                        </span>
+                                      )}
+
+                                      {isOverriddenToxic && !isTarget && (
+                                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-800">
+                                          Override Kept
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
                               );
-                            })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Live-Synced Dataset Preview (First 5 Rows) */}
+                  {profile.preview && profile.preview.length > 0 && (
+                    <div className="mt-6">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-slate-800">
+                          Dataset Preview (First 5 Rows)
+                        </h4>
+                        <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                          {targetColumn && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                              Target column
+                            </span>
+                          )}
+                          {excludedColumns.length > 0 && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="h-2 w-2 rounded-full bg-slate-300" />
+                              Dimmed = Excluded
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full border-collapse text-left text-xs">
+                          <thead className="bg-slate-100/80 font-semibold text-slate-600">
+                            <tr>
+                              {previewColumns.map((col) => {
+                                const isTarget = col === targetColumn;
+                                const isExcluded =
+                                  excludedColumns.includes(col);
+                                return (
+                                  <th
+                                    key={col}
+                                    className={`px-3.5 py-2.5 transition ${
+                                      isTarget
+                                        ? "bg-emerald-50 text-emerald-800"
+                                        : isExcluded
+                                        ? "text-slate-400 line-through opacity-50"
+                                        : ""
+                                    }`}
+                                  >
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <span>{col}</span>
+                                      {isTarget && (
+                                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                                          Target
+                                        </span>
+                                      )}
+                                    </div>
+                                  </th>
+                                );
+                              })}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {profile.preview.map((row, idx) => (
+                              <tr
+                                key={idx}
+                                className="transition hover:bg-slate-50/80"
+                              >
+                                {previewColumns.map((col) => {
+                                  const val = row[col];
+                                  const isTarget = col === targetColumn;
+                                  const isExcluded =
+                                    excludedColumns.includes(col);
+                                  return (
+                                    <td
+                                      key={col}
+                                      className={`px-3.5 py-2 tabular-nums transition ${
+                                        isTarget
+                                          ? "bg-emerald-50/40 font-medium text-emerald-950"
+                                          : isExcluded
+                                          ? "text-slate-400 opacity-40"
+                                          : ""
+                                      }`}
+                                    >
+                                      {val === "NULL" ||
+                                      val === null ||
+                                      val === undefined ? (
+                                        <span className="rounded bg-rose-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-rose-700">
+                                          NULL
+                                        </span>
+                                      ) : (
+                                        String(val)
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 2 Pipeline Handoff Footer */}
+                  <div className="mt-6 flex flex-col justify-between gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          isReadyForStep2 ? "bg-emerald-500" : "bg-slate-300"
+                        }`}
+                      />
+                      <span
+                        className={
+                          isReadyForStep2
+                            ? "font-medium text-emerald-700"
+                            : "text-slate-500"
+                        }
+                      >
+                        {step2StatusText}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!isReadyForStep2}
+                      onClick={() => setActiveStep(2)}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                    >
+                      <span>Proceed to Clean &amp; Resolve</span>
+                      <span aria-hidden="true">&rarr;</span>
+                    </button>
                   </div>
                 </div>
               )}
 
-              {/* Step 2 Pipeline Handoff Footer */}
-              <div className="mt-6 flex flex-col justify-between gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center">
-                <div className="flex items-center gap-2 text-xs">
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      isReadyForStep2 ? "bg-emerald-500" : "bg-slate-300"
-                    }`}
-                  />
-                  <span
-                    className={
-                      isReadyForStep2
-                        ? "font-medium text-emerald-700"
-                        : "text-slate-500"
-                    }
+              {/* Initial Empty State with One-Click Sample CSV */}
+              {!profile && !loading && (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-white/60 px-6 py-12 text-center">
+                  <p className="text-sm font-medium text-slate-700">
+                    No dataset loaded yet
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Upload a CSV file above, pick a previously profiled dataset
+                    from the sidebar, or test the pipeline with built-in sample
+                    data.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleTrySample}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-700 focus:outline-none"
                   >
-                    {step2StatusText}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={!isReadyForStep2}
-                  onClick={() =>
-                    setStep2Notice(
-                      "Module 1 complete. Step 2 (Clean & Resolve) will connect here next."
-                    )
-                  }
-                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-                >
-                  <span>Proceed to Clean &amp; Resolve</span>
-                  <span aria-hidden="true">&rarr;</span>
-                </button>
-              </div>
-
-              {step2Notice && (
-                <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-700">
-                  {step2Notice}
+                    Try Sample CSV (12 rows)
+                  </button>
                 </div>
               )}
-            </div>
+            </>
           )}
 
-          {/* Initial Empty State with One-Click Sample CSV */}
-          {!profile && !loading && (
-            <div className="rounded-xl border border-dashed border-slate-200 bg-white/60 px-6 py-12 text-center">
-              <p className="text-sm font-medium text-slate-700">
-                No dataset loaded yet
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                Upload a CSV file above, pick a previously profiled dataset from
-                the sidebar, or test the pipeline with built-in sample data.
-              </p>
-              <button
-                type="button"
-                onClick={handleTrySample}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-700 focus:outline-none"
-              >
-                Try Sample CSV (12 rows)
-              </button>
+          {/* STEP 2: Clean & Resolve */}
+          {activeStep === 2 && (
+            <CleanResolveStep
+              dataset={profile}
+              apiBase={API_BASE}
+              onBack={() => setActiveStep(1)}
+              onComplete={handleCleanComplete}
+              onProceedToTrain={() => setActiveStep(3)}
+            />
+          )}
+
+          {/* STEP 3: Placeholder until Module 3 is implemented */}
+          {activeStep === 3 && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">
+                    Train &amp; Benchmark (Module 3 Next)
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    <strong className="font-medium text-slate-700">
+                      {profile?.filename}
+                    </strong>{" "}
+                    is cleaned and saved in Supabase Storage. The Scikit-Learn
+                    benchmarking pipeline and experiment logger will connect
+                    here in Module 3.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(2)}
+                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    ← Back to 2. Clean &amp; Resolve
+                  </button>
+                  {profile?.cleaned_storage_url && (
+                    <a
+                      href={profile.cleaned_storage_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                    >
+                      Download Cleaned CSV
+                    </a>
+                  )}
+                </div>
+              </div>
             </div>
           )}
         </section>
