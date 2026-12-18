@@ -44,7 +44,9 @@ App runs at `http://localhost:5173`.
 
 ## Sprint Roadmap
 
-- [x] **Sprint 1 (Complete):** Monorepo setup, Supabase integration, hardened Module 1 CSV profiler & toxic column detection
-- [x] **Sprint 2 (Complete):** Hybrid entity resolution (format normalization, synonyms, RapidFuzz), structural hygiene & interactive audit UI
-- [ ] **Sprint 3:** Leak-free imputation/encoding pipeline, outlier handling, multi-model training, hyperparameter tuning & SQL-backed experiment leaderboard
-- [ ] **Sprint 4:** Model export, UI polish, end-to-end testing & documentation
+- [x] **Sprint 1 (Completed):** Git monorepo setup, FastAPI + React + Supabase integration, Module 1 (CSV upload, profiler & toxic column filter), and PostgreSQL tables (`datasets`, `experiment_logs`).
+- [x] **Sprint 2 (Completed):** Module 2 (3-layer Hybrid Entity Resolution: text normalization, RapidFuzz fuzzy matching, and synonym alias mapping), interactive React Review & Approve UI, and Supabase Storage persistence (`cleaned_csvs`).
+- [ ] **Sprint 3 (Not Started):** Module 3 (IQR, Z-Score & Isolation Forest outlier detection with Winsorize/drop/retain controls, mean/median/mode imputation, and categorical encoding) and Module 4 (leakage-free Scikit-Learn `Pipeline` & A/B Feature Scaling Comparator: Raw vs. `MinMaxScaler` vs. `StandardScaler` with Recharts comparison graphs).
+- [ ] **Sprint 4 (Not Started):** Module 5 (auto-task Classification/Regression via 5-fold `GridSearchCV`, feature importance, dynamic live predictor form, and `.pkl` / `.csv` export).
+- [ ] **Sprint 5 (Not Started):** Module 6 (Supabase SQL accuracy leaderboard, sorting/filtering, and end-to-end UI polish).
+- [ ] **Sprint 6 (Not Started):** End-to-end testing on messy datasets, edge-case bug fixes, performance checks, and final README & documentation.
