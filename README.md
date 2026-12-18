@@ -43,7 +43,8 @@ npm run dev
 App runs at `http://localhost:5173`.
 
 ## Sprint Roadmap
-- [x] **Sprint 1 (In Progress):** Monorepo setup, Supabase integration, hardened Module 1 CSV profiler & toxic column detection
-- [ ] **Sprint 2:** Entity resolution (fuzzy matching), missing value imputation, outlier handling
-- [ ] **Sprint 3:** Automated multi-model training, hyperparameter tuning, SQL-backed experiment leaderboard
+
+- [x] **Sprint 1 (Complete):** Monorepo setup, Supabase integration, hardened Module 1 CSV profiler & toxic column detection
+- [x] **Sprint 2 (Complete):** Hybrid entity resolution (format normalization, synonyms, RapidFuzz), structural hygiene & interactive audit UI
+- [ ] **Sprint 3:** Leak-free imputation/encoding pipeline, outlier handling, multi-model training, hyperparameter tuning & SQL-backed experiment leaderboard
 - [ ] **Sprint 4:** Model export, UI polish, end-to-end testing & documentation
