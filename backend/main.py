@@ -9,6 +9,12 @@ from urllib.parse import unquote
 from pydantic import BaseModel, Field
 from cleaner import apply_entity_resolution, preview_entity_resolution
 from supabase import Client, create_client
+from typing import Literal
+from preprocessor import (
+    apply_outliers_and_preprocessing,
+    preview_outliers_and_missing,
+    verify_leakage_free_pipeline,
+)
 
 # 1. Load environment variables from backend/.env
 load_dotenv()
@@ -342,6 +348,7 @@ def resolve_apply(dataset_id: str, payload: ResolveApplyRequest):
         )
 
         profile_json["cleaned_storage_path"] = cleaned_path
+        profile_json["entity_resolved_storage_path"] = cleaned_path
         profile_json["cleaned_storage_url"] = cleaned_url
         profile_json["cleaning_summary"] = audit_log
 
@@ -366,3 +373,215 @@ def resolve_apply(dataset_id: str, payload: ResolveApplyRequest):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Resolve apply failed: {e}")
+
+def _load_dataset_for_preprocessing(
+    dataset_id: str, prefer_preprocessed: bool = False
+) -> tuple[dict, pd.DataFrame, str]:
+    res = (
+        supabase.table("datasets")
+        .select("*")
+        .eq("id", dataset_id)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+
+    record = res.data[0]
+    pj = record.get("profile_json") or {}
+
+    if prefer_preprocessed:
+        ref = (
+            pj.get("preprocessed_storage_path")
+            or pj.get("entity_resolved_storage_path")
+            or record.get("cleaned_storage_path")
+            or pj.get("cleaned_storage_path")
+            or record.get("cleaned_storage_url")
+            or pj.get("cleaned_storage_url")
+        )
+    else:
+        # Always start outlier preview/apply from the Step 2 entity-resolved CSV
+        # so changing outlier methods/actions is non-destructive.
+        ref = (
+            pj.get("entity_resolved_storage_path")
+            or record.get("cleaned_storage_path")
+            or pj.get("cleaned_storage_path")
+            or record.get("cleaned_storage_url")
+            or pj.get("cleaned_storage_url")
+        )
+
+    cleaned_path = _extract_storage_path(ref, "cleaned_csvs")
+    if cleaned_path:
+        csv_bytes = supabase.storage.from_("cleaned_csvs").download(cleaned_path)
+        return record, pd.read_csv(io.BytesIO(csv_bytes)), "cleaned_csvs"
+
+    # Fallback to raw_csvs if Step 2 hasn't been executed yet
+    raw_ref = (
+        record.get("raw_storage_path")
+        or record.get("raw_storage_url")
+        or pj.get("raw_storage_url")
+    )
+    raw_path = _extract_storage_path(raw_ref, "raw_csvs")
+    if not raw_path:
+        raise HTTPException(
+            status_code=400, detail="Dataset is missing both cleaned and raw CSV paths."
+        )
+
+    raw_bytes = supabase.storage.from_("raw_csvs").download(raw_path)
+    return record, pd.read_csv(io.BytesIO(raw_bytes)), "raw_csvs"
+
+
+class OutlierPreviewRequest(BaseModel):
+    method: Literal["iqr", "zscore", "isolation_forest"] = "iqr"
+    iqr_multiplier: float = Field(default=1.5, ge=0.5, le=5.0)
+    zscore_threshold: float = Field(default=3.0, ge=1.0, le=6.0)
+    contamination: float | Literal["auto"] = 0.05
+
+
+class OutlierApplyRequest(OutlierPreviewRequest):
+    action: Literal["retain", "winsorize", "drop"] = "winsorize"
+    numeric_imputation: Literal["median", "mean", "most_frequent"] = "median"
+    categorical_imputation: Literal["most_frequent", "constant"] = "most_frequent"
+    categorical_encoding: Literal["onehot", "ordinal"] = "onehot"
+    apply_imputation_now: bool = False
+
+
+class PipelineVerifyRequest(BaseModel):
+    test_size: float = Field(default=0.2, ge=0.1, le=0.5)
+    scaler: Literal["none", "standard", "minmax"] = "none"
+
+
+@app.post("/api/datasets/{dataset_id}/outliers-preview")
+def outliers_preview(
+    dataset_id: str, payload: OutlierPreviewRequest | None = None
+):
+    try:
+        req = payload or OutlierPreviewRequest()
+        record, df, source_bucket = _load_dataset_for_preprocessing(
+            dataset_id, prefer_preprocessed=False
+        )
+        pj = record.get("profile_json") or {}
+        result = preview_outliers_and_missing(
+            df=df,
+            target_column=record.get("target_column"),
+            excluded_columns=pj.get("excluded_columns") or [],
+            method=req.method,
+            iqr_multiplier=req.iqr_multiplier,
+            zscore_threshold=req.zscore_threshold,
+            contamination=req.contamination,
+        )
+        return {
+            "dataset_id": dataset_id,
+            "source_bucket": source_bucket,
+            **result,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Outlier preview failed: {e}")
+
+
+@app.post("/api/datasets/{dataset_id}/outliers-apply")
+def outliers_apply(dataset_id: str, payload: OutlierApplyRequest):
+    try:
+        record, df, source_bucket = _load_dataset_for_preprocessing(
+            dataset_id, prefer_preprocessed=False
+        )
+        pj = record.get("profile_json") or {}
+        filename = record.get("filename") or "dataset.csv"
+
+        # Preserve the Step 2 baseline path before saving Module 3's preprocessed CSV
+        if not pj.get("entity_resolved_storage_path"):
+            existing_cleaned = _extract_storage_path(
+                record.get("cleaned_storage_path")
+                or pj.get("cleaned_storage_path")
+                or record.get("cleaned_storage_url")
+                or pj.get("cleaned_storage_url"),
+                "cleaned_csvs",
+            )
+            if existing_cleaned:
+                pj["entity_resolved_storage_path"] = existing_cleaned
+
+        processed_df, audit_log, prep_config = apply_outliers_and_preprocessing(
+            df=df,
+            target_column=record.get("target_column"),
+            excluded_columns=pj.get("excluded_columns") or [],
+            method=payload.method,
+            action=payload.action,
+            iqr_multiplier=payload.iqr_multiplier,
+            zscore_threshold=payload.zscore_threshold,
+            contamination=payload.contamination,
+            numeric_imputation=payload.numeric_imputation,
+            categorical_imputation=payload.categorical_imputation,
+            categorical_encoding=payload.categorical_encoding,
+            apply_imputation_now=payload.apply_imputation_now,
+        )
+
+        out_bytes = processed_df.to_csv(index=False).encode("utf-8")
+        out_path = f"{int(time.time())}_preprocessed_{filename}"
+        supabase.storage.from_("cleaned_csvs").upload(
+            path=out_path,
+            file=out_bytes,
+            file_options={"content-type": "text/csv"},
+        )
+        out_url = supabase.storage.from_("cleaned_csvs").get_public_url(out_path)
+
+        pj["preprocessed_storage_path"] = out_path
+        pj["preprocessed_storage_url"] = out_url
+        pj["outlier_summary"] = audit_log
+        pj["preprocessing_config"] = prep_config
+
+        supabase.table("datasets").update({"profile_json": pj}).eq(
+            "id", dataset_id
+        ).execute()
+
+        return {
+            "status": "preprocessed",
+            "dataset_id": dataset_id,
+            "source_bucket": source_bucket,
+            "preprocessed_storage_path": out_path,
+            "preprocessed_storage_url": out_url,
+            "preprocessing_config": prep_config,
+            "audit_log": audit_log,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Outlier apply failed: {e}")
+
+
+@app.post("/api/datasets/{dataset_id}/pipeline-verify")
+def pipeline_verify(
+    dataset_id: str, payload: PipelineVerifyRequest | None = None
+):
+    try:
+        req = payload or PipelineVerifyRequest()
+        record, df, source_bucket = _load_dataset_for_preprocessing(
+            dataset_id, prefer_preprocessed=True
+        )
+        pj = record.get("profile_json") or {}
+        target_column = record.get("target_column")
+        if not target_column:
+            raise HTTPException(
+                status_code=400,
+                detail="Set and save a target_column in Step 1 before verifying the pipeline.",
+            )
+
+        result = verify_leakage_free_pipeline(
+            df=df,
+            target_column=target_column,
+            excluded_columns=pj.get("excluded_columns") or [],
+            preprocessing_config=pj.get("preprocessing_config"),
+            test_size=req.test_size,
+            scaler=req.scaler,
+        )
+        return {
+            "dataset_id": dataset_id,
+            "source_bucket": source_bucket,
+            **result,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Pipeline verify failed: {e}")
