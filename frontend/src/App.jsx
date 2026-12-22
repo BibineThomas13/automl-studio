@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CleanResolveStep from "./components/CleanResolveStep";
+import PreprocessOutliersStep from "./components/PreprocessOutliersStep";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 const PIPELINE_STEPS = [
   { id: 1, name: "Profile & Configure" },
   { id: 2, name: "Clean & Resolve" },
-  { id: 3, name: "Train & Benchmark" },
-  { id: 4, name: "Leaderboard & Export" },
+  { id: 3, name: "Outliers & Preprocess" },
+  { id: 4, name: "Train & Benchmark" },
+  { id: 5, name: "Leaderboard & Export" },
 ];
 
 const SAMPLE_CSV_CONTENT = `customer_id,constant_flag,country,age,monthly_spend,churn
@@ -164,6 +166,8 @@ export default function App() {
         excluded_columns: [],
         cleaned_storage_path: null,
         cleaned_storage_url: null,
+        preprocessed_storage_path: null,
+        preprocessed_storage_url: null,
         profile_json: data,
       });
       setActiveStep(1);
@@ -231,7 +235,10 @@ export default function App() {
       item.cleaned_storage_path || pj.cleaned_storage_path || null;
     const cleanedUrl =
       item.cleaned_storage_url || pj.cleaned_storage_url || null;
+    const preprocessedPath = pj.preprocessed_storage_path || null;
+    const preprocessedUrl = pj.preprocessed_storage_url || null;
     const hasCleaning = Boolean(cleanedUrl || pj.cleaning_summary);
+    const hasPreprocessing = Boolean(preprocessedUrl || pj.outlier_summary);
 
     setProfile({
       dataset_id: item.id,
@@ -245,6 +252,8 @@ export default function App() {
       excluded_columns: hasSavedExclusions ? initialExcluded : [],
       cleaned_storage_path: cleanedPath,
       cleaned_storage_url: cleanedUrl,
+      preprocessed_storage_path: preprocessedPath,
+      preprocessed_storage_url: preprocessedUrl,
       profile_json: pj,
     });
     setTargetColumn(savedTarget);
@@ -257,7 +266,7 @@ export default function App() {
 
     if (!savedTarget && !hasCleaning) {
       setActiveStep(1);
-    } else if (activeStep === 3 && !hasCleaning) {
+    } else if (activeStep >= 3 && !hasCleaning && !hasPreprocessing) {
       setActiveStep(2);
     }
   };
@@ -413,8 +422,14 @@ export default function App() {
   const isCleaned = Boolean(
     profile?.cleaned_storage_url || profile?.profile_json?.cleaning_summary
   );
+  const isPreprocessed = Boolean(
+    profile?.preprocessed_storage_url ||
+      profile?.profile_json?.preprocessed_storage_url ||
+      profile?.profile_json?.outlier_summary
+  );
   const canAccessStep2 = Boolean(profile && (isReadyForStep2 || isCleaned));
-  const canAccessStep3 = Boolean(profile && isCleaned);
+  const canAccessStep3 = Boolean(profile && (isCleaned || isPreprocessed));
+  const canAccessStep4 = Boolean(profile && (isPreprocessed || isCleaned));
 
   const step2StatusText = !targetColumn
     ? "Select a target column and save configuration to unlock Step 2."
@@ -495,6 +510,26 @@ export default function App() {
     fetchDatasets();
   };
 
+  const handlePreprocessComplete = (result) => {
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            preprocessed_storage_path: result.preprocessed_storage_path,
+            preprocessed_storage_url: result.preprocessed_storage_url,
+            profile_json: {
+              ...(prev.profile_json || {}),
+              preprocessed_storage_path: result.preprocessed_storage_path,
+              preprocessed_storage_url: result.preprocessed_storage_url,
+              preprocessing_config: result.preprocessing_config,
+              outlier_summary: result.audit_log,
+            },
+          }
+        : prev
+    );
+    fetchDatasets();
+  };
+
   // Column Health filter counts & filtered list
   const columnCounts = useMemo(() => {
     const cols = profile?.columns || [];
@@ -534,9 +569,15 @@ export default function App() {
     { id: "excluded", label: "Excluded", count: columnCounts.excluded },
   ];
 
+  const latestExportUrl =
+    profile?.preprocessed_storage_url ||
+    profile?.profile_json?.preprocessed_storage_url ||
+    profile?.cleaned_storage_url ||
+    null;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 antialiased">
-      {/* Sticky Top Navbar & 4-Step Pipeline Stepper */}
+      {/* Sticky Top Navbar & 5-Step Pipeline Stepper */}
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-4 px-6 py-4 lg:flex-row lg:items-center">
           <div>
@@ -561,11 +602,13 @@ export default function App() {
               const isCurrent = activeStep === step.id;
               const isCompleted =
                 (step.id === 1 && isReadyForStep2 && !isCurrent) ||
-                (step.id === 2 && isCleaned && !isCurrent);
+                (step.id === 2 && isCleaned && !isCurrent) ||
+                (step.id === 3 && isPreprocessed && !isCurrent);
               const isEnabled =
                 step.id === 1 ||
                 (step.id === 2 && canAccessStep2) ||
-                (step.id === 3 && canAccessStep3);
+                (step.id === 3 && canAccessStep3) ||
+                (step.id === 4 && canAccessStep4);
 
               return (
                 <div key={step.id} className="flex items-center gap-2">
@@ -632,6 +675,10 @@ export default function App() {
                   const dsCleaned = Boolean(
                     ds.cleaned_storage_url || ds.profile_json?.cleaning_summary
                   );
+                  const dsPreprocessed = Boolean(
+                    ds.profile_json?.preprocessed_storage_url ||
+                      ds.profile_json?.outlier_summary
+                  );
                   const timestamp = formatTimestamp(ds.created_at);
                   const isConfirming = confirmDeleteId === ds.id;
                   const isDeleting = deletingId === ds.id;
@@ -655,10 +702,15 @@ export default function App() {
                             {ds.row_count} &times; {ds.col_count}
                             {timestamp ? ` · ${timestamp}` : ""}
                           </span>
-                          <div className="flex shrink-0 items-center gap-1">
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
                             {dsCleaned && (
                               <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-700">
                                 Cleaned
+                              </span>
+                            )}
+                            {dsPreprocessed && (
+                              <span className="rounded bg-violet-50 px-1.5 py-0.5 font-medium text-violet-700">
+                                Preprocessed
                               </span>
                             )}
                             {ds.target_column ? (
@@ -1504,39 +1556,50 @@ export default function App() {
             />
           )}
 
-          {/* STEP 3: Placeholder until Module 3 is implemented */}
-          {activeStep === 3 && (
+          {/* STEP 3: Outliers & Preprocess */}
+          {activeStep === 3 && profile && (
+            <PreprocessOutliersStep
+              dataset={{ ...profile, id: profile.dataset_id }}
+              apiBase={API_BASE}
+              onBack={() => setActiveStep(2)}
+              onNext={() => setActiveStep(4)}
+              onPreprocessComplete={handlePreprocessComplete}
+            />
+          )}
+
+          {/* STEP 4: Placeholder until Module 4 (Train & Benchmark) is implemented */}
+          {activeStep === 4 && (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-semibold text-slate-900">
-                    Train &amp; Benchmark (Module 3 Next)
+                    Train &amp; Benchmark (Module 4 Next)
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
                     <strong className="font-medium text-slate-700">
                       {profile?.filename}
                     </strong>{" "}
-                    is cleaned and saved in Supabase Storage. The Scikit-Learn
-                    benchmarking pipeline and experiment logger will connect
-                    here in Module 3.
+                    is cleaned, preprocessed, and saved in Supabase Storage. The
+                    A/B feature scaling comparator and Scikit-Learn benchmarking
+                    pipeline will connect here next.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setActiveStep(2)}
+                    onClick={() => setActiveStep(3)}
                     className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    ← Back to 2. Clean &amp; Resolve
+                    ← Back to 3. Outliers &amp; Preprocess
                   </button>
-                  {profile?.cleaned_storage_url && (
+                  {latestExportUrl && (
                     <a
-                      href={profile.cleaned_storage_url}
+                      href={latestExportUrl}
                       target="_blank"
                       rel="noreferrer"
                       className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
                     >
-                      Download Cleaned CSV
+                      Download Latest CSV
                     </a>
                   )}
                 </div>

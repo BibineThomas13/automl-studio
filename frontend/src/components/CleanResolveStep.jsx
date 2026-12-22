@@ -806,7 +806,7 @@ export default function CleanResolveStep({
                   onClick={onProceedToTrain}
                   className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
-                  Continue to 3. Train &amp; Benchmark →
+                  Continue to 3. Outliers & Preprocess →
                 </button>
               )}
             </div>

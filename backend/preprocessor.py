@@ -338,12 +338,16 @@ def apply_outliers_and_preprocessing(
         rows_dropped_outliers = rows_before - len(working)
     elif action == "winsorize" and row_mask.any():
         for col, (lower, upper) in cap_bounds.items():
+            cap_lower = round(float(lower), 4)
+            cap_upper = round(float(upper), 4)
             s = pd.to_numeric(working[col], errors="coerce")
             target_rows = row_mask if method == "isolation_forest" else s.notna()
-            to_cap = target_rows & s.notna() & ((s < lower) | (s > upper))
+            to_cap = target_rows & s.notna() & ((s < cap_lower) | (s > cap_upper))
             if to_cap.any():
                 cells_winsorized += int(to_cap.sum())
-                working.loc[to_cap, col] = s.loc[to_cap].clip(lower=lower, upper=upper)
+                working.loc[to_cap, col] = s.loc[to_cap].clip(
+                    lower=cap_lower, upper=cap_upper
+                )
 
     cells_imputed_now = 0
     if apply_imputation_now:

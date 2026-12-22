@@ -22,6 +22,9 @@ UNAMBIGUOUS_SYNONYMS: dict[str, str] = {
     "calcutta": "Kolkata",
     "cochin": "Kochi",
     "trivandrum": "Thiruvananthapuram",
+    "bharat": "India",
+    "bharath": "India",
+    "hindustan": "India",
 }
 
 # Stage 1B: Short/contextual abbreviations (only proposed when the canonical value
@@ -181,7 +184,9 @@ def preview_entity_resolution(
             alnum = _norm_alnum(label)
             if alnum in canonical_by_alnum:
                 return canonical_by_alnum[alnum]
-            chosen = label if label != label.lower() else present_alnum.get(alnum, label)
+            chosen = (
+                label if label != label.lower() else present_alnum.get(alnum, label)
+            )
             canonicals.append(chosen)
             canonical_by_alnum[alnum] = chosen
             clusters.setdefault(chosen, [])
