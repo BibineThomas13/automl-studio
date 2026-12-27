@@ -15,6 +15,7 @@ from preprocessor import (
     preview_outliers_and_missing,
     verify_leakage_free_pipeline,
 )
+from trainer import train_baseline_model
 
 # 1. Load environment variables from backend/.env
 load_dotenv()
@@ -585,3 +586,79 @@ def pipeline_verify(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Pipeline verify failed: {e}")
+
+
+class TrainBaselineRequest(BaseModel):
+    algorithm: str | None = None
+    scaler: Literal["none", "standard", "minmax"] = "standard"
+    test_size: float = Field(default=0.2, ge=0.1, le=0.5)
+    log_to_db: bool = True
+
+
+@app.post("/api/datasets/{dataset_id}/train")
+def train_baseline(
+    dataset_id: str, payload: TrainBaselineRequest | None = None
+):
+    try:
+        req = payload or TrainBaselineRequest()
+        record, df, source_bucket = _load_dataset_for_preprocessing(
+            dataset_id, prefer_preprocessed=True
+        )
+        pj = record.get("profile_json") or {}
+        target_column = record.get("target_column")
+        if not target_column:
+            raise HTTPException(
+                status_code=400,
+                detail="Set and save a target_column in Step 1 before training a model.",
+            )
+
+        result = train_baseline_model(
+            df=df,
+            target_column=target_column,
+            excluded_columns=pj.get("excluded_columns") or [],
+            preprocessing_config=pj.get("preprocessing_config"),
+            algorithm=req.algorithm,
+            scaler=req.scaler,
+            test_size=req.test_size,
+        )
+
+        logged_run = False
+        logging_warning: str | None = None
+        if req.log_to_db:
+            try:
+                log_row = {
+                    "dataset_id": dataset_id,
+                    "task_type": result["task_type"],
+                    "target_col": target_column,
+                    "algorithm": result["algorithm"],
+                    "scaler": result["scaler"],
+                    "best_params": result["best_params"],
+                    "metrics": {
+                        **result["metrics"],
+                        "primary_metric": result["primary_metric"],
+                        "elapsed_ms": result["elapsed_ms"],
+                        "train_rows": result["train_rows"],
+                        "test_rows": result["test_rows"],
+                        "stratified": result["stratified"],
+                        "experiment_stage": "baseline_train",
+                    },
+                    "primary_score": result["primary_score"],
+                }
+                supabase.table("experiment_logs").insert(log_row).execute()
+                logged_run = True
+            except Exception as log_exc:
+                logging_warning = f"Failed to log experiment run: {log_exc}"
+
+        return {
+            "dataset_id": dataset_id,
+            "source_bucket": source_bucket,
+            **result,
+            "logged_run": logged_run,
+            "logging_warning": logging_warning,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Baseline training failed: {e}")
