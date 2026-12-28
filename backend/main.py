@@ -1,6 +1,7 @@
 import io
 import os
 import time
+import uuid
 import pandas as pd
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -662,3 +663,57 @@ def train_baseline(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Baseline training failed: {e}")
+
+
+@app.get("/api/datasets/{dataset_id}/experiments")
+def get_dataset_experiments(
+    dataset_id: str, experiment_stage: str | None = None
+):
+    try:
+        try:
+            uuid.UUID(dataset_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid dataset_id format. Expected a valid UUID.",
+            )
+
+        existing = (
+            supabase.table("datasets")
+            .select("id")
+            .eq("id", dataset_id)
+            .execute()
+        )
+        if not existing.data:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+
+        res = (
+            supabase.table("experiment_logs")
+            .select(
+                "id, dataset_id, task_type, target_col, algorithm, scaler, "
+                "best_params, metrics, primary_score, created_at"
+            )
+            .eq("dataset_id", dataset_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
+        experiments = res.data or []
+        if experiment_stage:
+            experiments = [
+                row
+                for row in experiments
+                if (row.get("metrics") or {}).get("experiment_stage")
+                == experiment_stage
+            ]
+
+        return {
+            "dataset_id": dataset_id,
+            "count": len(experiments),
+            "experiments": experiments,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to fetch experiments: {e}"
+        )
