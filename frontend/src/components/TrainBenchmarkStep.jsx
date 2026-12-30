@@ -1,0 +1,606 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+
+const CLASSIFICATION_ALGORITHMS = [
+  {
+    value: "logistic_regression",
+    label: "Logistic Regression",
+    hint: "Gradient-based — usually benefits from feature scaling",
+  },
+  {
+    value: "knn",
+    label: "K-Nearest Neighbors (KNN)",
+    hint: "Distance-based — strongly sensitive to feature scales",
+  },
+  {
+    value: "decision_tree",
+    label: "Decision Tree",
+    hint: "Split-threshold model — typically scale-invariant",
+  },
+];
+
+const REGRESSION_ALGORITHMS = [
+  {
+    value: "linear_regression",
+    label: "Linear Regression",
+    hint: "Linear model — scaling stabilizes feature magnitudes",
+  },
+  {
+    value: "knn",
+    label: "K-Nearest Neighbors (KNN)",
+    hint: "Distance-based — strongly sensitive to feature scales",
+  },
+  {
+    value: "decision_tree",
+    label: "Decision Tree",
+    hint: "Split-threshold model — typically scale-invariant",
+  },
+];
+
+const SHORT_SCALER_NAMES = {
+  none: "No Scaling",
+  standard: "StandardScaler",
+  minmax: "MinMaxScaler",
+};
+
+function formatMetric(value, decimals = 4) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+    return "—";
+  }
+  return Number(value).toFixed(decimals);
+}
+
+function formatDelta(value) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+    return "—";
+  }
+  const num = Number(value);
+  if (num === 0) return "0.0000";
+  return `${num > 0 ? "+" : ""}${num.toFixed(4)}`;
+}
+
+export default function TrainBenchmarkStep({
+  dataset,
+  apiBase,
+  inferredTask,
+  latestExportUrl,
+  onBack,
+}) {
+  const isRegression = inferredTask?.label === "Regression";
+  const algorithmOptions = isRegression
+    ? REGRESSION_ALGORITHMS
+    : CLASSIFICATION_ALGORITHMS;
+
+  const [algorithm, setAlgorithm] = useState(
+    isRegression ? "linear_regression" : "logistic_regression"
+  );
+  const [testSize, setTestSize] = useState(0.2);
+  const [logToDb, setLogToDb] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [comparison, setComparison] = useState(null);
+
+  // Reset form state cleanly if user selects a different dataset or target type
+  useEffect(() => {
+    setAlgorithm(isRegression ? "linear_regression" : "logistic_regression");
+    setComparison(null);
+    setError("");
+  }, [dataset?.dataset_id, isRegression]);
+
+  const selectedAlgoInfo = useMemo(
+    () => algorithmOptions.find((opt) => opt.value === algorithm),
+    [algorithmOptions, algorithm]
+  );
+
+  const handleRunComparison = async () => {
+    if (!dataset?.dataset_id) return;
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch(
+        `${apiBase}/api/datasets/${dataset.dataset_id}/scaling-compare`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            algorithm,
+            test_size: Number(testSize),
+            log_to_db: logToDb,
+          }),
+        }
+      );
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Scaling comparison failed.");
+      }
+
+      setComparison(data);
+    } catch (err) {
+      setError(
+        err.message ||
+          "Could not run scaling comparison. Ensure FastAPI is running on port 8000."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const chartData = useMemo(() => {
+    if (!comparison?.results) return [];
+    return comparison.results.map((run) => ({
+      name: SHORT_SCALER_NAMES[run.scaler] || run.scaler_label,
+      scaler: run.scaler,
+      f1: run.metrics?.f1 ?? null,
+      accuracy: run.metrics?.accuracy ?? null,
+      r2: run.metrics?.r2 ?? null,
+      rmse: run.metrics?.rmse ?? null,
+      mae: run.metrics?.mae ?? null,
+      elapsed_ms: run.elapsed_ms,
+    }));
+  }, [comparison]);
+
+  const isClassificationResult = comparison?.task_type === "classification";
+  const usesRmseFallback = comparison?.primary_metric === "rmse";
+
+  const bestDisplayedScore = useMemo(() => {
+    if (!comparison) return null;
+    if (usesRmseFallback) {
+      const bestRow = comparison.results?.find((r) => r.is_best);
+      return bestRow?.metrics?.rmse ?? null;
+    }
+    return comparison.best_primary_score;
+  }, [comparison, usesRmseFallback]);
+
+  return (
+    <div className="space-y-6">
+      {/* Main Control Card */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900">
+                4. Train &amp; A/B Feature Scaling Comparator
+              </h2>
+              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                Leakage-Free Pipeline
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Compare <strong className="text-slate-700">No Scaling</strong>,{" "}
+              <strong className="text-slate-700">StandardScaler</strong>, and{" "}
+              <strong className="text-slate-700">MinMaxScaler</strong> on one
+              shared train/test split for{" "}
+              <strong className="font-semibold text-slate-700">
+                {dataset?.filename}
+              </strong>
+              {dataset?.target_column ? (
+                <>
+                  {" "}
+                  (target:{" "}
+                  <span className="font-mono font-semibold text-emerald-700">
+                    {dataset.target_column}
+                  </span>
+                  )
+                </>
+              ) : null}
+              .
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onBack}
+              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none"
+            >
+              &larr; Back to Step 3
+            </button>
+            {latestExportUrl && (
+              <a
+                href={latestExportUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+              >
+                Download Latest CSV
+              </a>
+            )}
+          </div>
+        </div>
+
+        {/* Experiment Controls */}
+        <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-12 md:items-end">
+          <div className="md:col-span-5">
+            <label
+              htmlFor="scaling-algorithm-select"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Algorithm ({isRegression ? "Regression" : "Classification"})
+            </label>
+            <select
+              id="scaling-algorithm-select"
+              value={algorithm}
+              onChange={(e) => setAlgorithm(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-2xs transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            >
+              {algorithmOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {selectedAlgoInfo && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                {selectedAlgoInfo.hint}
+              </p>
+            )}
+          </div>
+
+          <div className="md:col-span-3">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="test-size-range"
+                className="text-xs font-semibold text-slate-700"
+              >
+                Test Split
+              </label>
+              <span className="font-mono text-xs font-semibold tabular-nums text-blue-700">
+                {Math.round(testSize * 100)}% test /{" "}
+                {Math.round((1 - testSize) * 100)}% train
+              </span>
+            </div>
+            <input
+              id="test-size-range"
+              type="range"
+              min="0.1"
+              max="0.5"
+              step="0.05"
+              value={testSize}
+              onChange={(e) => setTestSize(Number(e.target.value))}
+              className="mt-2.5 w-full cursor-pointer accent-blue-600"
+            />
+            <div className="mt-0.5 flex justify-between text-[10px] tabular-nums text-slate-400">
+              <span>10%</span>
+              <span>30%</span>
+              <span>50%</span>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-2.5 md:col-span-4 md:items-end">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={logToDb}
+                onChange={(e) => setLogToDb(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 accent-blue-600"
+              />
+              <span>Log 3 runs to Supabase</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={handleRunComparison}
+              disabled={loading || !dataset?.target_column}
+              className="w-full rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-700 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-300 md:w-auto"
+            >
+              {loading
+                ? "Running A/B Comparison..."
+                : "Run A/B Scaling Comparison"}
+            </button>
+          </div>
+        </div>
+
+        {!dataset?.target_column && (
+          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+            Save a target column in Step 1 before running scaling comparisons.
+          </div>
+        )}
+
+        {error && (
+          <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+            {error}
+          </div>
+        )}
+      </div>
+
+      {/* Results Area */}
+      {comparison ? (
+        <div className="space-y-6">
+          {/* Split & Logging Metadata Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-xs">
+            <div className="flex flex-wrap items-center gap-2 text-slate-600">
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-800">
+                {comparison.algorithm_label}
+              </span>
+              <span className="capitalize text-slate-500">
+                {comparison.task_type} &middot; {comparison.task_detail}
+              </span>
+              <span className="tabular-nums text-slate-500">
+                &middot; {comparison.train_rows} train / {comparison.test_rows}{" "}
+                test rows
+                {comparison.stratified ? " (stratified)" : ""}
+              </span>
+              <span className="text-slate-400">
+                &middot; Source: {comparison.source_bucket}
+              </span>
+            </div>
+
+            <div>
+              {comparison.logging_warning ? (
+                <span className="rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20">
+                  {comparison.logging_warning}
+                </span>
+              ) : comparison.logged_runs > 0 ? (
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                  Logged {comparison.logged_runs} runs to experiment_logs
+                </span>
+              ) : (
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-600">
+                  Dry run (not logged)
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 3 Summary KPI Cards */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                Recommended Scaler
+              </div>
+              <div className="mt-1 text-lg font-bold text-slate-900">
+                {comparison.best_scaler_label || "—"}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-600">
+                {comparison.all_tied
+                  ? "All 3 scalers tied — defaulting to simplest pipeline."
+                  : `Highest ${comparison.primary_metric.toUpperCase()} on the shared test split.`}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Best {comparison.primary_metric?.toUpperCase()}
+              </div>
+              <div className="mt-1 text-2xl font-bold tabular-nums text-blue-700">
+                {formatMetric(bestDisplayedScore)}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Evaluated strictly on held-out test rows (no leakage).
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Score Spread (Max &minus; Min)
+              </div>
+              <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+                {formatMetric(comparison.score_spread)}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {comparison.all_tied
+                  ? "Zero variance across scalers on this split."
+                  : "Performance gap caused purely by feature scaling."}
+              </p>
+            </div>
+          </div>
+
+          {/* Recharts Bar Chart Card */}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Scaling Impact Chart
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {isClassificationResult
+                    ? "Weighted F1 and Accuracy across all three scaling strategies (0.0 – 1.0)"
+                    : usesRmseFallback
+                    ? "RMSE across all three scaling strategies (lower is better)"
+                    : "R² score across all three scaling strategies (higher is better)"}
+                </p>
+              </div>
+              <span className="font-mono text-[11px] text-slate-400">
+                Comparison ID: {comparison.comparison_id?.slice(0, 8)}…
+              </span>
+            </div>
+
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={chartData}
+                  margin={{ top: 10, right: 20, left: 0, bottom: 5 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 12, fill: "#475569" }}
+                  />
+                  <YAxis
+                    domain={isClassificationResult ? [0, 1] : ["auto", "auto"]}
+                    tick={{ fontSize: 12, fill: "#475569" }}
+                  />
+                  <Tooltip
+                    formatter={(val, name) => [formatMetric(val), name]}
+                    contentStyle={{
+                      borderRadius: "0.75rem",
+                      borderColor: "#e2e8f0",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "12px" }} />
+
+                  {isClassificationResult ? (
+                    <>
+                      <Bar
+                        dataKey="f1"
+                        name="Weighted F1"
+                        fill="#2563eb"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={56}
+                      />
+                      <Bar
+                        dataKey="accuracy"
+                        name="Accuracy"
+                        fill="#10b981"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={56}
+                      />
+                    </>
+                  ) : usesRmseFallback ? (
+                    <Bar
+                      dataKey="rmse"
+                      name="RMSE"
+                      fill="#0284c7"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={64}
+                    />
+                  ) : (
+                    <Bar
+                      dataKey="r2"
+                      name="R² Score"
+                      fill="#2563eb"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={64}
+                    />
+                  )}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Side-by-Side Metrics Table */}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+            <h3 className="mb-3 text-sm font-semibold text-slate-900">
+              Detailed Metric Breakdown
+            </h3>
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="bg-slate-100/80 font-semibold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5">Scaler</th>
+                    {isClassificationResult ? (
+                      <>
+                        <th className="px-4 py-2.5 text-right">F1</th>
+                        <th className="px-4 py-2.5 text-right">Accuracy</th>
+                        <th className="px-4 py-2.5 text-right">Precision</th>
+                        <th className="px-4 py-2.5 text-right">Recall</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="px-4 py-2.5 text-right">R²</th>
+                        <th className="px-4 py-2.5 text-right">RMSE</th>
+                        <th className="px-4 py-2.5 text-right">MAE</th>
+                      </>
+                    )}
+                    <th className="px-4 py-2.5 text-right">Delta vs None</th>
+                    <th className="px-4 py-2.5 text-right">Fit Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {comparison.results.map((run) => {
+                    const delta = run.delta_vs_none;
+                    const deltaTone =
+                      delta > 0
+                        ? "text-emerald-700 font-semibold"
+                        : delta < 0
+                        ? "text-rose-600 font-semibold"
+                        : "text-slate-500";
+
+                    return (
+                      <tr
+                        key={run.scaler}
+                        className={
+                          run.is_best
+                            ? "bg-emerald-50/40 font-medium"
+                            : "bg-white hover:bg-slate-50/70"
+                        }
+                      >
+                        <td className="px-4 py-3 text-slate-900">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold">
+                              {run.scaler_label}
+                            </span>
+                            {run.is_best && (
+                              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                Best
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {isClassificationResult ? (
+                          <>
+                            <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                              {formatMetric(run.metrics?.f1)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                              {formatMetric(run.metrics?.accuracy)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                              {formatMetric(run.metrics?.precision)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                              {formatMetric(run.metrics?.recall)}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                              {formatMetric(run.metrics?.r2)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                              {formatMetric(run.metrics?.rmse)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                              {formatMetric(run.metrics?.mae)}
+                            </td>
+                          </>
+                        )}
+
+                        <td
+                          className={`px-4 py-3 text-right tabular-nums ${deltaTone}`}
+                        >
+                          {run.scaler === "none"
+                            ? "Baseline"
+                            : formatDelta(delta)}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-slate-500">
+                          {run.elapsed_ms} ms
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed border-slate-200 bg-white/70 px-6 py-10 text-center">
+          <p className="text-sm font-medium text-slate-700">
+            Ready to benchmark feature scaling
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Pick an algorithm above and click{" "}
+            <strong className="font-semibold text-slate-700">
+              Run A/B Scaling Comparison
+            </strong>{" "}
+            to fit all three scalers on the same split and chart the results.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CleanResolveStep from "./components/CleanResolveStep";
 import PreprocessOutliersStep from "./components/PreprocessOutliersStep";
+import TrainBenchmarkStep from "./components/TrainBenchmarkStep";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
@@ -1567,44 +1568,15 @@ export default function App() {
             />
           )}
 
-          {/* STEP 4: Placeholder until Module 4 (Train & Benchmark) is implemented */}
-          {activeStep === 4 && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h2 className="text-lg font-semibold text-slate-900">
-                    Train &amp; Benchmark (Module 4 Next)
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-500">
-                    <strong className="font-medium text-slate-700">
-                      {profile?.filename}
-                    </strong>{" "}
-                    is cleaned, preprocessed, and saved in Supabase Storage. The
-                    A/B feature scaling comparator and Scikit-Learn benchmarking
-                    pipeline will connect here next.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveStep(3)}
-                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    ← Back to 3. Outliers &amp; Preprocess
-                  </button>
-                  {latestExportUrl && (
-                    <a
-                      href={latestExportUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                    >
-                      Download Latest CSV
-                    </a>
-                  )}
-                </div>
-              </div>
-            </div>
+          {/* STEP 4: Train & A/B Feature Scaling Comparator */}
+          {activeStep === 4 && profile && (
+            <TrainBenchmarkStep
+              dataset={profile}
+              apiBase={API_BASE}
+              inferredTask={inferredTask}
+              latestExportUrl={latestExportUrl}
+              onBack={() => setActiveStep(3)}
+            />
           )}
         </section>
       </main>
