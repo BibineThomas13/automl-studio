@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -52,6 +52,43 @@ const SHORT_SCALER_NAMES = {
   minmax: "MinMaxScaler",
 };
 
+const ALGORITHM_LABELS = {
+  logistic_regression: "Logistic Regression",
+  linear_regression: "Linear Regression",
+  knn: "K-Nearest Neighbors",
+  decision_tree: "Decision Tree",
+  random_forest: "Random Forest",
+};
+
+const STAGE_FILTERS = [
+  { id: "all", label: "All Runs" },
+  { id: "scaling_compare", label: "Scaling Compare" },
+  { id: "baseline_train", label: "Baseline Train" },
+];
+
+const STAGE_BADGES = {
+  scaling_compare: {
+    label: "Scaling Compare",
+    tone: "bg-indigo-50 text-indigo-700 ring-indigo-600/20",
+  },
+  baseline_train: {
+    label: "Baseline Train",
+    tone: "bg-sky-50 text-sky-700 ring-sky-600/20",
+  },
+};
+
+function formatRunTimestamp(isoString) {
+  if (!isoString) return "—";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 function formatMetric(value, decimals = 4) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) {
     return "—";
@@ -88,6 +125,42 @@ export default function TrainBenchmarkStep({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [comparison, setComparison] = useState(null);
+
+  const [experiments, setExperiments] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [stageFilter, setStageFilter] = useState("all");
+
+  const fetchExperiments = useCallback(async () => {
+    if (!dataset?.dataset_id) return;
+    setHistoryLoading(true);
+    setHistoryError("");
+
+    try {
+      const query =
+        stageFilter !== "all"
+          ? `?experiment_stage=${encodeURIComponent(stageFilter)}`
+          : "";
+      const res = await fetch(
+        `${apiBase}/api/datasets/${dataset.dataset_id}/experiments${query}`
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to load experiment history.");
+      }
+      setExperiments(Array.isArray(data.experiments) ? data.experiments : []);
+    } catch (err) {
+      setHistoryError(
+        err.message || "Could not load experiment history from backend."
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [apiBase, dataset?.dataset_id, stageFilter]);
+
+  useEffect(() => {
+    fetchExperiments();
+  }, [fetchExperiments]);
 
   // Reset form state cleanly if user selects a different dataset or target type
   useEffect(() => {
@@ -126,6 +199,9 @@ export default function TrainBenchmarkStep({
       }
 
       setComparison(data);
+      if (data.logged_runs > 0) {
+        fetchExperiments();
+      }
     } catch (err) {
       setError(
         err.message ||
@@ -601,6 +677,181 @@ export default function TrainBenchmarkStep({
           </p>
         </div>
       )}
+      {/* Persisted Experiment History (Supabase experiment_logs) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Experiment History
+              </h3>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
+                {experiments.length} {experiments.length === 1 ? "run" : "runs"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Persisted runs in PostgreSQL (<code className="font-mono text-[11px]">experiment_logs</code>) for{" "}
+              <strong className="font-medium text-slate-700">
+                {dataset?.filename}
+              </strong>
+              .
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={fetchExperiments}
+            disabled={historyLoading}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none disabled:opacity-50"
+          >
+            {historyLoading ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+
+        {/* Stage Filter Pills */}
+        <div className="mt-4 flex flex-wrap items-center gap-1.5">
+          {STAGE_FILTERS.map((tab) => {
+            const active = stageFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStageFilter(tab.id)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition focus:outline-none ${
+                  active
+                    ? "bg-slate-900 text-white shadow-2xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/80"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {historyError && (
+          <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+            {historyError}
+          </div>
+        )}
+
+        <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-slate-100/80 font-semibold uppercase tracking-wider text-slate-600">
+              <tr>
+                <th className="px-4 py-2.5">Logged At</th>
+                <th className="px-4 py-2.5">Stage</th>
+                <th className="px-4 py-2.5">Algorithm</th>
+                <th className="px-4 py-2.5">Scaler</th>
+                <th className="px-4 py-2.5 text-right">Primary Score</th>
+                <th className="px-4 py-2.5 text-right">Delta vs None</th>
+                <th className="px-4 py-2.5 text-right">Fit Time</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {historyLoading && experiments.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="px-4 py-8 text-center text-xs text-slate-400"
+                  >
+                    Loading persisted experiment logs...
+                  </td>
+                </tr>
+              ) : experiments.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="px-4 py-8 text-center text-xs text-slate-500"
+                  >
+                    No logged runs found for this filter yet. Run a comparison
+                    above with Supabase logging enabled.
+                  </td>
+                </tr>
+              ) : (
+                experiments.map((row) => {
+                  const stageKey = row.metrics?.experiment_stage || "unknown";
+                  const stageMeta = STAGE_BADGES[stageKey] || {
+                    label: stageKey.replace(/_/g, " "),
+                    tone: "bg-slate-100 text-slate-600 ring-slate-500/20",
+                  };
+                  const primaryMetric =
+                    row.metrics?.primary_metric ||
+                    (row.task_type === "regression" ? "r2" : "f1");
+                  const displayedScore =
+                    primaryMetric === "rmse"
+                      ? row.metrics?.rmse
+                      : row.primary_score;
+                  const delta = row.metrics?.delta_vs_none;
+                  const isBestScaler = Boolean(row.metrics?.is_best_scaler);
+
+                  return (
+                    <tr
+                      key={row.id}
+                      className="bg-white transition hover:bg-slate-50/80"
+                    >
+                      <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-slate-500">
+                        {formatRunTimestamp(row.created_at)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ring-1 ring-inset ${stageMeta.tone}`}
+                        >
+                          {stageMeta.label}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-semibold text-slate-800">
+                        {ALGORITHM_LABELS[row.algorithm] || row.algorithm}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-700">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>
+                            {SHORT_SCALER_NAMES[row.scaler] || row.scaler}
+                          </span>
+                          {isBestScaler && (
+                            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              Best
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
+                        <span className="font-semibold text-slate-900">
+                          {formatMetric(displayedScore)}
+                        </span>
+                        <span className="ml-1 text-[10px] uppercase text-slate-400">
+                          {primaryMetric}
+                        </span>
+                      </td>
+                      <td
+                        className={`whitespace-nowrap px-4 py-2.5 text-right tabular-nums ${
+                          delta > 0
+                            ? "font-semibold text-emerald-700"
+                            : delta < 0
+                            ? "font-semibold text-rose-600"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        {stageKey === "scaling_compare" &&
+                        row.scaler === "none"
+                          ? "Baseline"
+                          : delta !== undefined && delta !== null
+                          ? formatDelta(delta)
+                          : "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-slate-500">
+                        {row.metrics?.elapsed_ms !== undefined
+                          ? `${row.metrics.elapsed_ms} ms`
+                          : "—"}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }
