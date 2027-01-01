@@ -16,7 +16,11 @@ from preprocessor import (
     preview_outliers_and_missing,
     verify_leakage_free_pipeline,
 )
-from trainer import compare_feature_scaling, train_baseline_model
+from trainer import (
+    benchmark_algorithms,
+    compare_feature_scaling,
+    train_baseline_model,
+)
 
 # 1. Load environment variables from backend/.env
 load_dotenv()
@@ -808,4 +812,95 @@ def scaling_compare(
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"Scaling comparison failed: {e}"
+        )
+class BenchmarkRequest(BaseModel):
+    scaler: Literal["none", "standard", "minmax"] = "standard"
+    test_size: float = Field(default=0.2, ge=0.1, le=0.5)
+    log_to_db: bool = True
+
+
+@app.post("/api/datasets/{dataset_id}/benchmark")
+def benchmark_dataset_algorithms(
+    dataset_id: str, payload: BenchmarkRequest | None = None
+):
+    try:
+        try:
+            uuid.UUID(dataset_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid dataset_id format. Expected a valid UUID.",
+            )
+
+        req = payload or BenchmarkRequest()
+        record, df, source_bucket = _load_dataset_for_preprocessing(
+            dataset_id, prefer_preprocessed=True
+        )
+        pj = record.get("profile_json") or {}
+        target_column = record.get("target_column")
+        if not target_column:
+            raise HTTPException(
+                status_code=400,
+                detail="Set and save a target_column in Step 1 before benchmarking algorithms.",
+            )
+
+        result = benchmark_algorithms(
+            df=df,
+            target_column=target_column,
+            excluded_columns=pj.get("excluded_columns") or [],
+            preprocessing_config=pj.get("preprocessing_config"),
+            scaler=req.scaler,
+            test_size=req.test_size,
+        )
+
+        benchmark_id = str(uuid.uuid4())
+        logged_runs = 0
+        logging_warning: str | None = None
+
+        if req.log_to_db:
+            try:
+                log_rows = [
+                    {
+                        "dataset_id": dataset_id,
+                        "task_type": result["task_type"],
+                        "target_col": target_column,
+                        "algorithm": run["algorithm"],
+                        "scaler": run["scaler"],
+                        "best_params": run["best_params"],
+                        "metrics": {
+                            **run["metrics"],
+                            "primary_metric": run["primary_metric"],
+                            "elapsed_ms": run["elapsed_ms"],
+                            "train_rows": result["train_rows"],
+                            "test_rows": result["test_rows"],
+                            "stratified": result["stratified"],
+                            "rank": run["rank"],
+                            "is_best_algorithm": run["is_best"],
+                            "benchmark_id": benchmark_id,
+                            "experiment_stage": "benchmark",
+                        },
+                        "primary_score": run["primary_score"],
+                    }
+                    for run in result["results"]
+                ]
+                supabase.table("experiment_logs").insert(log_rows).execute()
+                logged_runs = len(log_rows)
+            except Exception as log_exc:
+                logging_warning = f"Failed to log benchmark runs: {log_exc}"
+
+        return {
+            "dataset_id": dataset_id,
+            "source_bucket": source_bucket,
+            "benchmark_id": benchmark_id,
+            **result,
+            "logged_runs": logged_runs,
+            "logging_warning": logging_warning,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500, detail=f"Algorithm benchmarking failed: {e}"
         )
